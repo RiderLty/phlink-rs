@@ -82,6 +82,7 @@ ffi.cdef(
     int32_t phl_client_subscribe(phl_client_t *c, uint32_t topics, uint64_t now_ms, uint16_t *out_seq);
     int32_t phl_client_ping(phl_client_t *c, const uint8_t *echo, size_t len,
                             uint64_t now_ms, uint16_t *out_seq);
+    int32_t phl_client_set_io_chunk_limit(phl_client_t *c, uint16_t limit);
     int32_t phl_client_io_read(phl_client_t *c, uint16_t op, uint8_t slot_idx, uint8_t has_slot,
                                uint64_t now_ms, uint16_t *out_id);
     int32_t phl_client_io_write(phl_client_t *c, uint16_t op, const uint8_t *data, size_t len,
@@ -249,6 +250,7 @@ class Session:
         peer_silent_ms: Optional[int] = None,
         keepalive_ms: Optional[int] = None,
         max_retries: Optional[int] = None,
+        io_chunk_limit: Optional[int] = None,
     ):
         lib = _get_lib()
         cfg = ffi.new("phl_client_config_t *")
@@ -291,6 +293,8 @@ class Session:
         self._lib = lib
         self._ptr = ptr
         self._freed = False
+        if io_chunk_limit is not None:
+            _check(lib.phl_client_set_io_chunk_limit(ptr, int(io_chunk_limit)), "set_io_chunk_limit")
 
     # ------------------------------------------------------------------ 生命周期
 
@@ -299,6 +303,9 @@ class Session:
 
     def tick(self, now_ms: int) -> None:
         self._lib.phl_client_tick(self._ptr, int(now_ms))
+
+    def set_io_chunk_limit(self, limit: int) -> None:
+        _check(self._lib.phl_client_set_io_chunk_limit(self._ptr, int(limit)), "set_io_chunk_limit")
 
     def close(self, now_ms: int) -> None:
         self._lib.phl_client_close(self._ptr, int(now_ms))
@@ -360,20 +367,21 @@ class Session:
         return bytes(ffi.buffer(buf, int(need[0])))
 
     def _buf_arg(self, data: bytes):
+        """返回 (keepalive, ptr, len)；调用方必须持有 keepalive 直到 C 调用返回。"""
         if not data:
-            return ffi.NULL, 0
+            return None, ffi.NULL, 0
         buf = ffi.new("uint8_t[]", data)
-        return ffi.cast("const uint8_t *", buf), len(data)
+        return buf, ffi.cast("const uint8_t *", buf), len(data)
 
     def request(self, msg_type: int, payload: bytes = b"", now_ms: int = 0) -> int:
         out = ffi.new("uint16_t *")
-        ptr, n = self._buf_arg(bytes(payload))
+        _buf, ptr, n = self._buf_arg(bytes(payload))
         _check(self._lib.phl_client_request(self._ptr, int(msg_type), ptr, n, int(now_ms), out), "request")
         return int(out[0])
 
     def send_event(self, msg_type: int, payload: bytes = b"", now_ms: int = 0) -> int:
         out = ffi.new("uint16_t *")
-        ptr, n = self._buf_arg(bytes(payload))
+        _buf, ptr, n = self._buf_arg(bytes(payload))
         _check(self._lib.phl_client_send_event(self._ptr, int(msg_type), ptr, n, int(now_ms), out), "send_event")
         return int(out[0])
 
@@ -384,7 +392,7 @@ class Session:
 
     def ping(self, echo: bytes = b"", now_ms: int = 0) -> int:
         out = ffi.new("uint16_t *")
-        ptr, n = self._buf_arg(bytes(echo))
+        _buf, ptr, n = self._buf_arg(bytes(echo))
         _check(self._lib.phl_client_ping(self._ptr, ptr, n, int(now_ms), out), "ping")
         return int(out[0])
 
@@ -406,7 +414,7 @@ class Session:
         now_ms: int = 0,
     ) -> int:
         out = ffi.new("uint16_t *")
-        ptr, n = self._buf_arg(bytes(data))
+        _buf, ptr, n = self._buf_arg(bytes(data))
         has_slot = 1 if slot_idx is not None else 0
         has_reload = 1 if reload is not None else 0
         _check(

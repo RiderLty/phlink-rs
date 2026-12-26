@@ -92,6 +92,8 @@ int32_t phl_client_ping(phl_client_t *c, const uint8_t *echo, size_t len,
  * 完成时 poll_event 返回 PHL_EV_IO_COMPLETED（seq=io_id、status、data=读内容/写为空）。
  * op 见 phlink_proto::IO_*；slot_idx 仅 SLOT_BLOB 使用（has_slot=0 表示无）；
  * reload 仅 LUA_PARAMS 写方向使用（reload_enable=0 表示默认 1）。 */
+/* 限制 IO 分片上限：0=用设备协商 chunk；<=960（串口 cdc_acm 可设 220） */
+int32_t phl_client_set_io_chunk_limit(phl_client_t *c, uint16_t limit);
 int32_t phl_client_io_read(phl_client_t *c, uint16_t op, uint8_t slot_idx, uint8_t has_slot,
                            uint64_t now_ms, uint16_t *out_id);
 int32_t phl_client_io_write(phl_client_t *c, uint16_t op, const uint8_t *data, size_t len,

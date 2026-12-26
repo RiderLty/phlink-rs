@@ -13,7 +13,7 @@
 use core::ffi::{c_char, c_void};
 use core::ptr;
 
-use phlink_proto::{T_GOODBYE, T_PING, T_SUBSCRIBE};
+use phlink_proto::{IO_CHUNK_LARGE, T_GOODBYE, T_PING, T_SUBSCRIBE};
 use phlink_session::{ClientSession, Event, Framing, SessionConfig};
 
 pub const PHL_ABI_VERSION: u32 = 1;
@@ -407,6 +407,19 @@ pub unsafe extern "C" fn phl_client_ping(
         }
         Err(_) => PHL_ERR_STATE,
     }
+}
+
+/// 限制 IO 分片上限（0 = 用设备 BEGIN 应答协商的 chunk；建议 <= 960）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phl_client_set_io_chunk_limit(c: *mut phl_client_t, limit: u16) -> i32 {
+    if c.is_null() {
+        return PHL_ERR_NULL;
+    }
+    if limit > IO_CHUNK_LARGE {
+        return PHL_ERR_INVALID;
+    }
+    (*c).session.set_io_chunk_limit(limit);
+    PHL_OK
 }
 
 /// 启动读方向 IO 流：op 见 phlink_proto::IO_*；slot_idx 仅 SLOT_BLOB 使用，has_slot=0 表示无。

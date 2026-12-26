@@ -8,6 +8,9 @@ use phlink_proto::*;
 
 use crate::config::{Framing, SessionConfig};
 
+/// 读方向等待 IO_DATA 事件的最长时间：RSP 到了但事件丢失/坏帧时用于重发 READ
+const IO_READ_EVENT_TIMEOUT_MS: u64 = 1000;
+
 #[derive(Debug)]
 pub enum SessionError {
     Proto(Error),
@@ -115,6 +118,8 @@ struct ActiveIo {
     read_seq: Option<u16>,
     read_event_got: bool,
     read_rsp_status: Option<u16>,
+    read_deadline_ms: u64,
+    read_attempts: u8,
     read_data: Vec<u8>,
     write_data: Vec<u8>,
     write_crc: u32,
@@ -155,6 +160,8 @@ pub struct ClientSession {
     last_stream_byte_ms: u64,
     io: Option<ActiveIo>,
     next_io_id: u16,
+    /// 可选 IO 分片上限（0=使用设备协商值）；串口壳可设 220 规避 Linux cdc_acm 坏帧
+    io_chunk_limit: u16,
 }
 
 impl ClientSession {
@@ -187,6 +194,7 @@ impl ClientSession {
             last_stream_byte_ms: 0,
             io: None,
             next_io_id: 0,
+            io_chunk_limit: 0,
         }
     }
 
@@ -413,7 +421,13 @@ impl ClientSession {
                 return;
             }
             if p.kind.is_io() {
-                self.handle_io_response(frame.msg_type, status, frame.body().to_vec(), now_ms);
+                self.handle_io_response(
+                    frame.msg_type,
+                    frame.seq,
+                    status,
+                    frame.body().to_vec(),
+                    now_ms,
+                );
                 return;
             }
             self.events.push_back(Event::Response {
@@ -600,6 +614,13 @@ impl ClientSession {
                     continue;
                 }
                 if p.kind.is_io() {
+                    if p.kind == PendingKind::IoRead {
+                        // 重试后旧 READ 请求的剩余重试：当前 read_seq 已换新，不再触发失败
+                        let cur = self.io.as_ref().and_then(|io| io.read_seq);
+                        if cur != Some(key.1) {
+                            continue;
+                        }
+                    }
                     self.io_fail(ST_BUSY, now_ms);
                     continue;
                 }
@@ -622,6 +643,12 @@ impl ClientSession {
             }
         }
 
+        if self.state != SessionState::Open {
+            return;
+        }
+
+        // 2b) 读方向 IO_DATA 事件丢失兜底（RSP 到了但事件没到）
+        self.io_tick(now_ms);
         if self.state != SessionState::Open {
             return;
         }
@@ -656,6 +683,15 @@ impl ClientSession {
 
     pub fn io_active(&self) -> bool {
         self.io.is_some()
+    }
+
+    /// 限制 IO 分片上限（0 = 不额外限制，用设备 BEGIN 应答协商的 chunk）。
+    pub fn set_io_chunk_limit(&mut self, limit: u16) {
+        self.io_chunk_limit = limit;
+    }
+
+    pub fn io_chunk_limit(&self) -> u16 {
+        self.io_chunk_limit
     }
 
     fn next_io_id(&mut self) -> u16 {
@@ -694,6 +730,8 @@ impl ClientSession {
             read_seq: None,
             read_event_got: false,
             read_rsp_status: None,
+            read_deadline_ms: 0,
+            read_attempts: 0,
             read_data: Vec::new(),
             write_data: Vec::new(),
             write_crc: 0,
@@ -740,6 +778,8 @@ impl ClientSession {
             read_seq: None,
             read_event_got: false,
             read_rsp_status: None,
+            read_deadline_ms: 0,
+            read_attempts: 0,
             read_data: Vec::new(),
             write_data: data,
             write_crc: crc,
@@ -794,6 +834,10 @@ impl ClientSession {
     }
 
     fn io_send_next_read(&mut self, now_ms: u64) {
+        self.io_send_read_attempt(now_ms, 0);
+    }
+
+    fn io_send_read_attempt(&mut self, now_ms: u64, attempts: u8) {
         let Some(io) = self.io.as_ref() else {
             return;
         };
@@ -815,6 +859,8 @@ impl ClientSession {
             io.read_event_got = false;
             io.read_rsp_status = None;
             io.read_seq = None;
+            io.read_attempts = attempts;
+            io.read_deadline_ms = now_ms.saturating_add(IO_READ_EVENT_TIMEOUT_MS);
             io.phase = IoPhase::WaitRead;
         }
         match self.queue_request(PendingKind::IoRead, T_IO_READ, &payload, now_ms) {
@@ -825,6 +871,26 @@ impl ClientSession {
             }
             Err(_) => self.io_fail(ST_INTERNAL, now_ms),
         }
+    }
+
+    /// 读方向 IO_DATA 事件丢失/坏帧兜底：RSP 已到但事件迟迟不到时重发同一 READ。
+    fn io_tick(&mut self, now_ms: u64) {
+        let need_retry = self.io.as_ref().map_or(false, |io| {
+            io.read
+                && io.phase == IoPhase::WaitRead
+                && !io.read_event_got
+                && io.read_deadline_ms != 0
+                && now_ms >= io.read_deadline_ms
+        });
+        if !need_retry {
+            return;
+        }
+        let attempts = self.io.as_ref().map_or(0, |io| io.read_attempts);
+        if attempts >= 3 {
+            self.io_fail(ST_BUSY, now_ms);
+            return;
+        }
+        self.io_send_read_attempt(now_ms, attempts + 1);
     }
 
     fn io_send_next_write(&mut self, now_ms: u64) {
@@ -904,11 +970,19 @@ impl ClientSession {
         io.read_data.extend_from_slice(d.data);
         io.offset += d.data.len() as u32;
         io.read_event_got = true;
+        io.read_attempts = 0;
         self.io_after_read_progress(now_ms);
         true
     }
 
-    fn handle_io_response(&mut self, msg_type: u8, status: u16, body: Vec<u8>, now_ms: u64) {
+    fn handle_io_response(
+        &mut self,
+        msg_type: u8,
+        seq: u16,
+        status: u16,
+        body: Vec<u8>,
+        now_ms: u64,
+    ) {
         let Some(phase) = self.io.as_ref().map(|io| io.phase) else {
             return;
         };
@@ -922,11 +996,14 @@ impl ClientSession {
                     self.io_fail(ST_INTERNAL, now_ms);
                     return;
                 };
-                let chunk = if resp.chunk == 0 {
+                let mut chunk = if resp.chunk == 0 {
                     IO_CHUNK
                 } else {
                     resp.chunk
                 };
+                if self.io_chunk_limit > 0 {
+                    chunk = chunk.min(self.io_chunk_limit);
+                }
                 let read = if let Some(io) = self.io.as_mut() {
                     io.transfer_id = resp.transfer_id;
                     io.total = resp.total;
@@ -952,7 +1029,11 @@ impl ClientSession {
                 }
             }
             (IoPhase::WaitRead, T_IO_READ) => {
+                // 只接受当前 READ 尝试的应答；重试后旧请求的迟到应答丢弃
                 if let Some(io) = self.io.as_mut() {
+                    if io.read_seq != Some(seq) {
+                        return;
+                    }
                     io.read_rsp_status = Some(status);
                 }
                 self.io_after_read_progress(now_ms);

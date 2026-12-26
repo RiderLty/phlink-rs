@@ -62,11 +62,13 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(s.state, P.PHL_STATE_OPEN)
             self.assertEqual(s.peer_max_payload, 1024)
 
-            # PING request/response
+            # PING request/response：payload 必须原样进入帧（防 cffi 临时指针悬空）
             pseq = s.request(P.T_PING, b"abcd", 10)
             raw = s.next_tx()
             self.assertEqual(struct.unpack_from("<H", raw, 8)[0], pseq)
             self.assertEqual(raw[5], P.T_PING)
+            self.assertEqual(raw[12:-2], b"abcd")
+
             s.feed_stream(encode_frame(P.T_PING, 1, pseq, rsp_payload(0, b"abcd")), 20)
             ev = s.poll_event()
             self.assertEqual(ev["kind"], P.PHL_EV_RESPONSE)
@@ -103,6 +105,13 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(ev["seq"], io_id)
             self.assertEqual(ev["status"], 0)
             self.assertEqual(ev["data"], data)
+
+            # API_CALL 7 字节 web 头（防 cffi 传参临时指针悬空）
+            api_payload = P.pack_api_call(1, 1)
+            aseq = s.request(P.T_API_CALL, api_payload, 75)
+            raw = s.next_tx()
+            self.assertEqual(struct.unpack_from("<H", raw, 8)[0], aseq)
+            self.assertEqual(raw[12:-2], api_payload)
 
             s.close(80)
             self.assertEqual(s.state, P.PHL_STATE_CLOSED)

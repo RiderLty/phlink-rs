@@ -20,6 +20,7 @@ struct FakeDevice {
     end_crc: Option<u32>,
     end_count: u32,
     next_event_seq: u16,
+    drop_first_event: bool,
 }
 
 impl FakeDevice {
@@ -40,6 +41,7 @@ impl FakeDevice {
             end_crc: None,
             end_count: 0,
             next_event_seq: 0,
+            drop_first_event: false,
         }
     }
 
@@ -93,8 +95,11 @@ impl FakeDevice {
                 }
                 .encode();
                 self.next_event_seq = self.next_event_seq.wrapping_add(1);
-                let ev = encode_frame(T_IO_DATA, 0, self.next_event_seq, &data_payload).unwrap();
-                s.feed_stream(&ev, now);
+                if !std::mem::take(&mut self.drop_first_event) {
+                    let ev =
+                        encode_frame(T_IO_DATA, 0, self.next_event_seq, &data_payload).unwrap();
+                    s.feed_stream(&ev, now);
+                }
                 // 设备 READ 应答在 IO_DATA 事件之后
                 self.rsp(s, &req, ST_OK, &[], now);
             }
@@ -213,6 +218,42 @@ fn io_read_multi_chunk() {
     assert_eq!(dev.end_crc, Some(0));
     assert!(!s.io_active());
     assert_eq!(s.pending_len(), 0);
+}
+
+#[test]
+fn io_read_recovers_when_data_event_dropped_but_rsp_ok() {
+    let data: Vec<u8> = (0..150u32).map(|i| (i * 3 + 1) as u8).collect();
+    let mut s = open_session();
+    let mut dev = FakeDevice::new(data.clone());
+    dev.drop_first_event = true;
+    let id = s.start_io_read(IO_WEB_INDEX, None, 10).unwrap();
+    // 第一块只有 RSP 到了、IO_DATA 事件丢失：不会推进，也没有新 TX
+    pump(&mut s, &mut dev, 10);
+    assert!(s.io_active());
+    assert!(s.next_tx().is_none());
+    // 1s 事件超时后自动重发同一 READ
+    s.tick(1010);
+    pump(&mut s, &mut dev, 1010);
+    let (got_id, status, got) = collect_io_event(&mut s);
+    assert_eq!(got_id, id);
+    assert_eq!(status, ST_OK);
+    assert_eq!(got, data);
+}
+
+#[test]
+fn io_chunk_limit_caps_server_chunk() {
+    let data: Vec<u8> = (0..100u32).map(|i| i as u8).collect();
+    let mut s = open_session();
+    s.set_io_chunk_limit(32);
+    let mut dev = FakeDevice::new(data.clone());
+    dev.chunk = 96;
+    let id = s.start_io_read(IO_WEB_INDEX, None, 10).unwrap();
+    pump(&mut s, &mut dev, 10);
+    let (got_id, status, got) = collect_io_event(&mut s);
+    assert_eq!(got_id, id);
+    assert_eq!(status, ST_OK);
+    assert_eq!(got, data);
+    assert_eq!(dev.reads, vec![(0, 32), (32, 32), (64, 32), (96, 4)]);
 }
 
 #[test]
