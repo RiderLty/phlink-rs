@@ -2485,12 +2485,17 @@
         "TOUCH_LOCK"
       ],
       "notes": [
-        "设备不发 ZLP；规范要求主机每次 IN 读取长度 == 64（wMaxPacketSize），帧长恰为 64 整数倍时更大读缓冲会等待超时。",
+        "当前固件 TinyUSB vendor 在传输长度恰为 64 整数倍时补 ZLP；主机 IN 读缓冲可用 2048B 一次取完整笔传输（最多 14+1024B 帧），避免逐 64B bulkTransfer 往返。",
         "会话 sid=1，运行在 core0；HELLO 应答前只写 HELLO/HANDSHAKE_REQUIRED 应答。",
         "复合设备里由 param_cfg USB_LINK 位决定是否追加；Windows 无内置 WinUSB 驱动，需 MS OS 2.0/INF（本接口不带）。"
       ],
       "core": "core0",
-      "host_discovery": "按 USB 接口类 0xFF/0x56/0x51 识别（Android UsbManager 等）；VID/PID 可被用户改写，不能作为识别依据"
+      "host_discovery": "按 USB 接口类 0xFF/0x56/0x51 识别（Android UsbManager 等）；VID/PID 可被用户改写，不能作为识别依据",
+      "host_read_buffer": {
+        "min_bytes": 64,
+        "recommended_bytes": 2048,
+        "requires_device_zlp": true
+      }
     },
     {
       "name": "udp",
