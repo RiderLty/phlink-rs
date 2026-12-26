@@ -1,5 +1,6 @@
 {
  "spec": "docs/PHLINK_PROTOCOL.md",
+ "contract": "protocol/phlink.spec.json",
  "version": 2,
  "crc_check": {
   "input_ascii": "123456789",
@@ -356,6 +357,231 @@
    "seq": 50,
    "payload_hex": "0700",
    "frame_hex": "50484c4b026001003200020007007af1"
+  },
+  {
+   "name": "vision_resume",
+   "note": "",
+   "type": 65,
+   "flags": 0,
+   "seq": 34,
+   "payload_hex": "",
+   "frame_hex": "50484c4b0241000022000000b976"
+  },
+  {
+   "name": "ferrum_req",
+   "note": "",
+   "type": 98,
+   "flags": 2,
+   "seq": 52,
+   "payload_hex": "6b6d2e6d6f766528312c32290d0a",
+   "frame_hex": "50484c4b0262020034000e006b6d2e6d6f766528312c32290d0a30f4"
+  },
+  {
+   "name": "ferrum_rsp",
+   "note": "",
+   "type": 98,
+   "flags": 1,
+   "seq": 52,
+   "payload_hex": "00006f6b",
+   "frame_hex": "50484c4b026201003400040000006f6b40c5"
+  },
+  {
+   "name": "kmbox_req",
+   "note": "",
+   "type": 99,
+   "flags": 2,
+   "seq": 53,
+   "payload_hex": "aa550102",
+   "frame_hex": "50484c4b0263020035000400aa5501025c09"
+  },
+  {
+   "name": "kmbox_rsp",
+   "note": "",
+   "type": 99,
+   "flags": 1,
+   "seq": 53,
+   "payload_hex": "0000aa55",
+   "frame_hex": "50484c4b02630100350004000000aa55e664"
+  },
+  {
+   "name": "subscribe_log_gyro_req",
+   "note": "",
+   "type": 4,
+   "flags": 2,
+   "seq": 4,
+   "payload_hex": "30000000",
+   "frame_hex": "50484c4b02040200040004003000000038c7"
+  },
+  {
+   "name": "api_call_get_version_req",
+   "note": "",
+   "type": 112,
+   "flags": 2,
+   "seq": 70,
+   "payload_hex": "01010034120100",
+   "frame_hex": "50484c4b0270020046000700010100341201003d37"
+  },
+  {
+   "name": "api_call_get_version_rsp",
+   "note": "",
+   "type": 112,
+   "flags": 1,
+   "seq": 70,
+   "payload_hex": "000076382e342e300a",
+   "frame_hex": "50484c4b0270010046000900000076382e342e300a8567"
+  },
+  {
+   "name": "api_call_rsp_not_found",
+   "note": "",
+   "type": 112,
+   "flags": 1,
+   "seq": 71,
+   "payload_hex": "0900",
+   "frame_hex": "50484c4b027001004700020009001687"
+  },
+  {
+   "name": "api_call_rsp_forbidden",
+   "note": "",
+   "type": 112,
+   "flags": 1,
+   "seq": 72,
+   "payload_hex": "0a00",
+   "frame_hex": "50484c4b02700100480002000a004617"
+  },
+  {
+   "name": "api_call_rsp_conflict",
+   "note": "",
+   "type": 112,
+   "flags": 1,
+   "seq": 73,
+   "payload_hex": "0b00",
+   "frame_hex": "50484c4b02700100490002000b00d761"
+  },
+  {
+   "name": "api_call_rsp_unprocessable",
+   "note": "",
+   "type": 112,
+   "flags": 1,
+   "seq": 74,
+   "payload_hex": "0c00",
+   "frame_hex": "50484c4b027001004a0002000c00a036"
+  },
+  {
+   "name": "log_event",
+   "note": "",
+   "type": 113,
+   "flags": 0,
+   "seq": 75,
+   "payload_hex": "5b636f72655d2068656c6c6f0a",
+   "frame_hex": "50484c4b027100004b000d005b636f72655d2068656c6c6f0ae875"
+  },
+  {
+   "name": "gyro_event",
+   "note": "",
+   "type": 114,
+   "flags": 0,
+   "seq": 76,
+   "payload_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "frame_hex": "50484c4b027200004c002000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fb76a"
+  },
+  {
+   "name": "io_begin_read_req",
+   "note": "",
+   "type": 115,
+   "flags": 2,
+   "seq": 80,
+   "payload_hex": "0103000a000200010000000000000000",
+   "frame_hex": "50484c4b02730200500010000103000a000200010000000000000000887e"
+  },
+  {
+   "name": "io_begin_read_slot_req",
+   "note": "",
+   "type": 115,
+   "flags": 2,
+   "seq": 81,
+   "payload_hex": "0103000b00050001000000000000000003",
+   "frame_hex": "50484c4b02730200510011000103000b00050001000000000000000003f95f"
+  },
+  {
+   "name": "io_begin_write_slot_req",
+   "note": "",
+   "type": 115,
+   "flags": 2,
+   "seq": 82,
+   "payload_hex": "0103000c00050000640000008f5d0e5e02",
+   "frame_hex": "50484c4b02730200520011000103000c00050000640000008f5d0e5e024f67"
+  },
+  {
+   "name": "io_begin_write_params_req",
+   "note": "",
+   "type": 115,
+   "flags": 2,
+   "seq": 83,
+   "payload_hex": "0103000d0006000010000000d814a44b00",
+   "frame_hex": "50484c4b02730200530011000103000d0006000010000000d814a44b00e7b2"
+  },
+  {
+   "name": "io_begin_rsp",
+   "note": "",
+   "type": 115,
+   "flags": 1,
+   "seq": 80,
+   "payload_hex": "000007000000e8030000c003",
+   "frame_hex": "50484c4b0273010050000c00000007000000e8030000c0039962"
+  },
+  {
+   "name": "io_read_req",
+   "note": "",
+   "type": 118,
+   "flags": 2,
+   "seq": 84,
+   "payload_hex": "0106000a000700000000000000c003",
+   "frame_hex": "50484c4b0276020054000f000106000a000700000000000000c00386cc"
+  },
+  {
+   "name": "io_read_rsp",
+   "note": "",
+   "type": 118,
+   "flags": 1,
+   "seq": 84,
+   "payload_hex": "0000",
+   "frame_hex": "50484c4b0276010054000200000062b3"
+  },
+  {
+   "name": "io_data_req",
+   "note": "",
+   "type": 116,
+   "flags": 2,
+   "seq": 85,
+   "payload_hex": "0104000c00080000000000000068656c6c6f",
+   "frame_hex": "50484c4b02740200550012000104000c00080000000000000068656c6c6f766c"
+  },
+  {
+   "name": "io_data_event",
+   "note": "读方向设备事件（web 头）",
+   "type": 116,
+   "flags": 0,
+   "seq": 86,
+   "payload_hex": "0104000a00070000000000000078797a",
+   "frame_hex": "50484c4b02740000560010000104000a00070000000000000078797a8d35"
+  },
+  {
+   "name": "io_end_req",
+   "note": "",
+   "type": 117,
+   "flags": 2,
+   "seq": 87,
+   "payload_hex": "0105000c000800000086a61036",
+   "frame_hex": "50484c4b0275020057000d000105000c000800000086a61036b6cb"
+  },
+  {
+   "name": "io_end_rsp",
+   "note": "",
+   "type": 117,
+   "flags": 1,
+   "seq": 87,
+   "payload_hex": "0000",
+   "frame_hex": "50484c4b02750100570002000000c650"
   }
  ],
  "streams": [
