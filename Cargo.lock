@@ -23,6 +23,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "phlink-cli"
+version = "0.1.0"
+dependencies = [
+ "phlink-proto",
+ "serde_json",
+]
+
+[[package]]
 name = "phlink-proto"
 version = "0.1.0"
 dependencies = [

@@ -70,6 +70,8 @@ pub enum Event {
     Timeout { seq: u16, msg_type: u8 },
     /// 会话关闭（原因固定字符串，便于日志/测试）
     Closed { reason: &'static str },
+    /// 高层 IO 流结束（status=OK 时 read 操作 data 为读取内容；write 为空）
+    IoCompleted { id: u16, status: u16, data: Vec<u8> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,46 @@ enum PendingKind {
     User,
     Subscribe,
     Probe,
+    IoBegin,
+    IoRead,
+    IoData,
+    IoEnd,
+    IoCleanup,
+}
+
+impl PendingKind {
+    fn is_io(self) -> bool {
+        matches!(
+            self,
+            PendingKind::IoBegin | PendingKind::IoRead | PendingKind::IoData | PendingKind::IoEnd
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IoPhase {
+    WaitBegin,
+    WaitRead,
+    WaitWriteAck,
+    WaitEnd,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveIo {
+    id: u16,
+    read: bool,
+    req_id: u16,
+    transfer_id: u32,
+    total: u32,
+    chunk: u16,
+    offset: u32,
+    read_seq: Option<u16>,
+    read_event_got: bool,
+    read_rsp_status: Option<u16>,
+    read_data: Vec<u8>,
+    write_data: Vec<u8>,
+    write_crc: u32,
+    phase: IoPhase,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +153,8 @@ pub struct ClientSession {
     last_tx_ms: u64,
     last_rx_ms: u64,
     last_stream_byte_ms: u64,
+    io: Option<ActiveIo>,
+    next_io_id: u16,
 }
 
 impl ClientSession {
@@ -141,6 +185,8 @@ impl ClientSession {
             last_tx_ms: 0,
             last_rx_ms: 0,
             last_stream_byte_ms: 0,
+            io: None,
+            next_io_id: 0,
         }
     }
 
@@ -239,6 +285,13 @@ impl ClientSession {
         self.state = SessionState::Closed;
         self.probe_seq = None;
         self.pending.clear();
+        if let Some(io) = self.io.take() {
+            self.events.push_back(Event::IoCompleted {
+                id: io.id,
+                status: ST_INTERNAL,
+                data: Vec::new(),
+            });
+        }
         self.events.push_back(Event::Closed { reason });
     }
 
@@ -356,6 +409,13 @@ impl ClientSession {
                 }
                 return;
             }
+            if p.kind == PendingKind::IoCleanup {
+                return;
+            }
+            if p.kind.is_io() {
+                self.handle_io_response(frame.msg_type, status, frame.body().to_vec(), now_ms);
+                return;
+            }
             self.events.push_back(Event::Response {
                 seq: frame.seq,
                 msg_type: frame.msg_type,
@@ -374,6 +434,9 @@ impl ClientSession {
                 self.tx.push_back(f);
                 self.last_tx_ms = now_ms;
             }
+            return;
+        }
+        if frame.msg_type == T_IO_DATA && self.handle_io_data_event(&frame, now_ms) {
             return;
         }
         self.events.push_back(Event::Event(frame));
@@ -533,6 +596,13 @@ impl ClientSession {
                     self.close_with(now_ms, "peer silent", false);
                     return;
                 }
+                if p.kind == PendingKind::IoCleanup {
+                    continue;
+                }
+                if p.kind.is_io() {
+                    self.io_fail(ST_BUSY, now_ms);
+                    continue;
+                }
                 self.events.push_back(Event::Timeout {
                     seq: key.1,
                     msg_type: p.msg_type,
@@ -575,6 +645,348 @@ impl ClientSession {
                 self.tx.push_back(f);
                 self.last_tx_ms = now_ms;
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ 高层 IO 流
+    //
+    // Read:  BEGIN → 循环 READ（web）等待 IO_DATA 事件 + READ 应答 → END
+    // Write: BEGIN → 循环 DATA（web，逐块等应答）→ END（CRC32）
+    // 只支持每会话一个活跃传输（与设备侧约束一致）。
+
+    pub fn io_active(&self) -> bool {
+        self.io.is_some()
+    }
+
+    fn next_io_id(&mut self) -> u16 {
+        self.next_io_id = self.next_io_id.wrapping_add(1);
+        if self.next_io_id == 0 {
+            self.next_io_id = 1;
+        }
+        self.next_io_id
+    }
+
+    /// 启动读方向 IO 流（op 与 slot_idx 见 `phlink_proto::io`）；完成时产生 [`Event::IoCompleted`]。
+    pub fn start_io_read(
+        &mut self,
+        op: u16,
+        slot_idx: Option<u8>,
+        now_ms: u64,
+    ) -> Result<u16, SessionError> {
+        if self.state != SessionState::Open {
+            return Err(SessionError::InvalidState("io requires Open"));
+        }
+        if self.io.is_some() {
+            return Err(SessionError::InvalidState("io transfer already active"));
+        }
+        let req_id = self.next_seq();
+        let payload = encode_io_begin_read(op, req_id, slot_idx)?;
+        let id = self.next_io_id();
+        self.queue_request(PendingKind::IoBegin, T_IO_BEGIN, &payload, now_ms)?;
+        self.io = Some(ActiveIo {
+            id,
+            read: true,
+            req_id,
+            transfer_id: 0,
+            total: 0,
+            chunk: IO_CHUNK,
+            offset: 0,
+            read_seq: None,
+            read_event_got: false,
+            read_rsp_status: None,
+            read_data: Vec::new(),
+            write_data: Vec::new(),
+            write_crc: 0,
+            phase: IoPhase::WaitBegin,
+        });
+        Ok(id)
+    }
+
+    /// 启动写方向 IO 流；`reload` 仅 `LUA_PARAMS` 使用（None=设备默认 1）。
+    pub fn start_io_write(
+        &mut self,
+        op: u16,
+        data: Vec<u8>,
+        slot_idx: Option<u8>,
+        reload: Option<u8>,
+        now_ms: u64,
+    ) -> Result<u16, SessionError> {
+        if self.state != SessionState::Open {
+            return Err(SessionError::InvalidState("io requires Open"));
+        }
+        if self.io.is_some() {
+            return Err(SessionError::InvalidState("io transfer already active"));
+        }
+        if data.len() > u32::MAX as usize {
+            return Err(SessionError::PayloadTooLarge {
+                len: data.len(),
+                max: u16::MAX,
+            });
+        }
+        let req_id = self.next_seq();
+        let total = data.len() as u32;
+        let crc = crc32_ieee(&data);
+        let payload = encode_io_begin_write(op, req_id, total, crc, slot_idx, reload)?;
+        let id = self.next_io_id();
+        self.queue_request(PendingKind::IoBegin, T_IO_BEGIN, &payload, now_ms)?;
+        self.io = Some(ActiveIo {
+            id,
+            read: false,
+            req_id,
+            transfer_id: 0,
+            total,
+            chunk: IO_CHUNK,
+            offset: 0,
+            read_seq: None,
+            read_event_got: false,
+            read_rsp_status: None,
+            read_data: Vec::new(),
+            write_data: data,
+            write_crc: crc,
+            phase: IoPhase::WaitBegin,
+        });
+        Ok(id)
+    }
+
+    fn io_fail(&mut self, status: u16, now_ms: u64) {
+        let Some(io) = self.io.take() else {
+            return;
+        };
+        if io.transfer_id != 0 {
+            // best-effort IO_END 释放设备侧状态（不等待/不关心应答）
+            let end = IoEnd {
+                req_id: io.req_id,
+                transfer_id: io.transfer_id,
+                crc32: 0,
+            }
+            .encode();
+            let _ = self.queue_request(PendingKind::IoCleanup, T_IO_END, &end, now_ms);
+        }
+        self.events.push_back(Event::IoCompleted {
+            id: io.id,
+            status,
+            data: Vec::new(),
+        });
+    }
+
+    fn io_send_end(&mut self, now_ms: u64) {
+        let Some(io) = self.io.as_mut() else {
+            return;
+        };
+        let (req_id, transfer_id, crc) = (
+            io.req_id,
+            io.transfer_id,
+            if io.read { 0 } else { io.write_crc },
+        );
+        let payload = IoEnd {
+            req_id,
+            transfer_id,
+            crc32: crc,
+        }
+        .encode();
+        io.phase = IoPhase::WaitEnd;
+        if self
+            .queue_request(PendingKind::IoEnd, T_IO_END, &payload, now_ms)
+            .is_err()
+        {
+            self.io_fail(ST_INTERNAL, now_ms);
+        }
+    }
+
+    fn io_send_next_read(&mut self, now_ms: u64) {
+        let Some(io) = self.io.as_ref() else {
+            return;
+        };
+        let (req_id, transfer_id, offset, total, chunk) =
+            (io.req_id, io.transfer_id, io.offset, io.total, io.chunk);
+        if offset >= total {
+            self.io_send_end(now_ms);
+            return;
+        }
+        let n = (total - offset).min(chunk as u32) as u16;
+        let payload = IoRead {
+            req_id,
+            transfer_id,
+            offset,
+            length: n,
+        }
+        .encode();
+        if let Some(io) = self.io.as_mut() {
+            io.read_event_got = false;
+            io.read_rsp_status = None;
+            io.read_seq = None;
+            io.phase = IoPhase::WaitRead;
+        }
+        match self.queue_request(PendingKind::IoRead, T_IO_READ, &payload, now_ms) {
+            Ok(seq) => {
+                if let Some(io) = self.io.as_mut() {
+                    io.read_seq = Some(seq);
+                }
+            }
+            Err(_) => self.io_fail(ST_INTERNAL, now_ms),
+        }
+    }
+
+    fn io_send_next_write(&mut self, now_ms: u64) {
+        let Some(io) = self.io.as_ref() else {
+            return;
+        };
+        let (req_id, transfer_id, offset, chunk) = (io.req_id, io.transfer_id, io.offset, io.chunk);
+        if offset as usize >= io.write_data.len() {
+            self.io_send_end(now_ms);
+            return;
+        }
+        let end_off = (offset as usize + chunk as usize).min(io.write_data.len());
+        let payload = IoData {
+            req_id,
+            transfer_id,
+            offset,
+            data: &io.write_data[offset as usize..end_off],
+        }
+        .encode();
+        let new_offset = end_off as u32;
+        if let Some(io) = self.io.as_mut() {
+            io.offset = new_offset;
+            io.phase = IoPhase::WaitWriteAck;
+        }
+        if self
+            .queue_request(PendingKind::IoData, T_IO_DATA, &payload, now_ms)
+            .is_err()
+        {
+            self.io_fail(ST_INTERNAL, now_ms);
+        }
+    }
+
+    fn io_after_read_progress(&mut self, now_ms: u64) {
+        let ready = self.io.as_ref().map_or(false, |io| {
+            io.read
+                && io.phase == IoPhase::WaitRead
+                && io.read_event_got
+                && io.read_rsp_status.is_some()
+        });
+        if !ready {
+            return;
+        }
+        let status = self
+            .io
+            .as_ref()
+            .and_then(|io| io.read_rsp_status)
+            .unwrap_or(ST_INTERNAL);
+        if status != ST_OK {
+            self.io_fail(status, now_ms);
+            return;
+        }
+        let done = self.io.as_ref().map_or(true, |io| io.offset >= io.total);
+        if done {
+            self.io_send_end(now_ms);
+        } else {
+            self.io_send_next_read(now_ms);
+        }
+    }
+
+    fn handle_io_data_event(&mut self, frame: &Frame, now_ms: u64) -> bool {
+        let Some(io) = self.io.as_mut() else {
+            return false;
+        };
+        if !io.read || io.phase != IoPhase::WaitRead || io.transfer_id == 0 {
+            return false;
+        }
+        let Ok(d) = IoData::decode(&frame.payload) else {
+            return true;
+        };
+        if d.req_id != io.req_id || d.transfer_id != io.transfer_id || d.offset != io.offset {
+            return true; // 迟到/重复/无关块
+        }
+        let expected = (io.total - io.offset).min(io.chunk as u32) as usize;
+        if d.data.len() != expected {
+            return true;
+        }
+        io.read_data.extend_from_slice(d.data);
+        io.offset += d.data.len() as u32;
+        io.read_event_got = true;
+        self.io_after_read_progress(now_ms);
+        true
+    }
+
+    fn handle_io_response(&mut self, msg_type: u8, status: u16, body: Vec<u8>, now_ms: u64) {
+        let Some(phase) = self.io.as_ref().map(|io| io.phase) else {
+            return;
+        };
+        match (phase, msg_type) {
+            (IoPhase::WaitBegin, T_IO_BEGIN) => {
+                if status != ST_OK {
+                    self.io_fail(status, now_ms);
+                    return;
+                }
+                let Ok(resp) = IoBeginResponse::decode(&body) else {
+                    self.io_fail(ST_INTERNAL, now_ms);
+                    return;
+                };
+                let chunk = if resp.chunk == 0 {
+                    IO_CHUNK
+                } else {
+                    resp.chunk
+                };
+                let read = if let Some(io) = self.io.as_mut() {
+                    io.transfer_id = resp.transfer_id;
+                    io.total = resp.total;
+                    io.chunk = chunk;
+                    io.offset = 0;
+                    io.read
+                } else {
+                    return;
+                };
+                if read {
+                    if resp.total == 0 {
+                        self.io_send_end(now_ms);
+                    } else {
+                        self.io_send_next_read(now_ms);
+                    }
+                } else {
+                    let empty = self.io.as_ref().map_or(true, |io| io.write_data.is_empty());
+                    if empty {
+                        self.io_send_end(now_ms);
+                    } else {
+                        self.io_send_next_write(now_ms);
+                    }
+                }
+            }
+            (IoPhase::WaitRead, T_IO_READ) => {
+                if let Some(io) = self.io.as_mut() {
+                    io.read_rsp_status = Some(status);
+                }
+                self.io_after_read_progress(now_ms);
+            }
+            (IoPhase::WaitWriteAck, T_IO_DATA) => {
+                if status != ST_OK {
+                    self.io_fail(status, now_ms);
+                    return;
+                }
+                let done = self
+                    .io
+                    .as_ref()
+                    .map_or(true, |io| io.offset as usize >= io.write_data.len());
+                if done {
+                    self.io_send_end(now_ms);
+                } else {
+                    self.io_send_next_write(now_ms);
+                }
+            }
+            (IoPhase::WaitEnd, T_IO_END) => {
+                if status != ST_OK {
+                    self.io_fail(status, now_ms);
+                    return;
+                }
+                if let Some(io) = self.io.take() {
+                    let data = if io.read { io.read_data } else { Vec::new() };
+                    self.events.push_back(Event::IoCompleted {
+                        id: io.id,
+                        status: ST_OK,
+                        data,
+                    });
+                }
+            }
+            _ => {} // 旧请求/无关应答
         }
     }
 

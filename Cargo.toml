@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/phlink-proto", "crates/phlink-session", "crates/phlink-c"]
+members = ["crates/phlink-proto", "crates/phlink-session", "crates/phlink-c", "crates/phlink-cli"]
 
 [workspace.package]
 version = "0.1.0"

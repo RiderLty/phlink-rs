@@ -1,0 +1,11 @@
+[package]
+name = "phlink-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "PHLink v2 conformance runner and stdio device emulator"
+
+[dependencies]
+phlink-proto = { path = "../phlink-proto" }
+serde_json = "1"

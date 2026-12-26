@@ -1,2 +1,7 @@
 /target
 **/*.rs.bk
+python/phlink_rs/*.so
+python/phlink_rs/*.dylib
+python/phlink_rs/*.dll
+__pycache__/
+*.pyc

@@ -28,6 +28,7 @@ extern "C" {
 #define PHL_EV_EVENT    3u
 #define PHL_EV_TIMEOUT  4u
 #define PHL_EV_CLOSED   5u
+#define PHL_EV_IO_COMPLETED 6u
 
 typedef struct phl_client_t phl_client_t;
 
@@ -86,6 +87,17 @@ int32_t phl_client_send_event(phl_client_t *c, uint8_t msg_type, const uint8_t *
 int32_t phl_client_subscribe(phl_client_t *c, uint32_t topics, uint64_t now_ms, uint16_t *out_seq);
 int32_t phl_client_ping(phl_client_t *c, const uint8_t *echo, size_t len,
                         uint64_t now_ms, uint16_t *out_seq);
+
+/* 高层 IO 流（异步完成）：返回 PHL_OK 并把 io_id 写入 out_id；
+ * 完成时 poll_event 返回 PHL_EV_IO_COMPLETED（seq=io_id、status、data=读内容/写为空）。
+ * op 见 phlink_proto::IO_*；slot_idx 仅 SLOT_BLOB 使用（has_slot=0 表示无）；
+ * reload 仅 LUA_PARAMS 写方向使用（reload_enable=0 表示默认 1）。 */
+int32_t phl_client_io_read(phl_client_t *c, uint16_t op, uint8_t slot_idx, uint8_t has_slot,
+                           uint64_t now_ms, uint16_t *out_id);
+int32_t phl_client_io_write(phl_client_t *c, uint16_t op, const uint8_t *data, size_t len,
+                            uint8_t slot_idx, uint8_t has_slot,
+                            uint8_t reload_enable, uint8_t reload_value,
+                            uint64_t now_ms, uint16_t *out_id);
 void    phl_client_close(phl_client_t *c, uint64_t now_ms);
 
 /* next_tx: 1=已复制；0=队列空；-2=缓冲区不足（out_len 返回所需长度，帧保留）；-1=参数错误 */

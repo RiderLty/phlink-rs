@@ -32,6 +32,7 @@ pub const PHL_EV_RESPONSE: u32 = 2;
 pub const PHL_EV_EVENT: u32 = 3;
 pub const PHL_EV_TIMEOUT: u32 = 4;
 pub const PHL_EV_CLOSED: u32 = 5;
+pub const PHL_EV_IO_COMPLETED: u32 = 6;
 
 /// C ABI 配置结构。`abi_version` 必须为 1，`struct_size` 必须 >= `size_of::<phl_client_config_t>()`。
 #[repr(C)]
@@ -408,6 +409,75 @@ pub unsafe extern "C" fn phl_client_ping(
     }
 }
 
+/// 启动读方向 IO 流：op 见 phlink_proto::IO_*；slot_idx 仅 SLOT_BLOB 使用，has_slot=0 表示无。
+/// 完成时通过 `phl_client_poll_event` 返回 `PHL_EV_IO_COMPLETED`（seq=io_id，data=读取内容）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phl_client_io_read(
+    c: *mut phl_client_t,
+    op: u16,
+    slot_idx: u8,
+    has_slot: u8,
+    now_ms: u64,
+    out_id: *mut u16,
+) -> i32 {
+    if c.is_null() {
+        return PHL_ERR_NULL;
+    }
+    let slot = if has_slot != 0 { Some(slot_idx) } else { None };
+    match (*c).session.start_io_read(op, slot, now_ms) {
+        Ok(id) => {
+            if !out_id.is_null() {
+                *out_id = id;
+            }
+            PHL_OK
+        }
+        Err(_) => PHL_ERR_STATE,
+    }
+}
+
+/// 启动写方向 IO 流；`reload_enable != 0` 时附带 reload 字节（仅 LUA_PARAMS）。
+/// 完成时返回 `PHL_EV_IO_COMPLETED`（seq=io_id，data 为空）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phl_client_io_write(
+    c: *mut phl_client_t,
+    op: u16,
+    data: *const u8,
+    len: usize,
+    slot_idx: u8,
+    has_slot: u8,
+    reload_enable: u8,
+    reload_value: u8,
+    now_ms: u64,
+    out_id: *mut u16,
+) -> i32 {
+    if c.is_null() || (data.is_null() && len != 0) {
+        return PHL_ERR_NULL;
+    }
+    let slice = if len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(data, len)
+    };
+    let slot = if has_slot != 0 { Some(slot_idx) } else { None };
+    let reload = if reload_enable != 0 {
+        Some(reload_value)
+    } else {
+        None
+    };
+    match (*c)
+        .session
+        .start_io_write(op, slice.to_vec(), slot, reload, now_ms)
+    {
+        Ok(id) => {
+            if !out_id.is_null() {
+                *out_id = id;
+            }
+            PHL_OK
+        }
+        Err(_) => PHL_ERR_STATE,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phl_client_close(c: *mut phl_client_t, now_ms: u64) {
     if !c.is_null() {
@@ -500,6 +570,12 @@ pub unsafe extern "C" fn phl_client_poll_event(
         Event::Closed { reason } => {
             out.kind = PHL_EV_CLOSED;
             reason.as_bytes()
+        }
+        Event::IoCompleted { id, status, data } => {
+            out.kind = PHL_EV_IO_COMPLETED;
+            out.seq = *id;
+            out.status = *status;
+            data.as_slice()
         }
     };
     out.data_len = payload.len() as u32;
