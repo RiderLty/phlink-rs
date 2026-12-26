@@ -1,0 +1,10 @@
+[package]
+name = "phlink-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "PHLink v2 transport-agnostic client session state machine (no_std + alloc)"
+
+[dependencies]
+phlink-proto = { path = "../phlink-proto" }

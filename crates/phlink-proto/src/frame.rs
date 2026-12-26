@@ -174,6 +174,30 @@ impl Frame {
         }
     }
 
+    #[inline]
+    pub fn is_response(&self) -> bool {
+        self.flags & FLAG_RSP != 0
+    }
+
+    #[inline]
+    pub fn is_request(&self) -> bool {
+        self.flags & FLAG_ACK_REQ != 0
+    }
+
+    #[inline]
+    pub fn status(&self) -> Option<u16> {
+        self.as_ref().status()
+    }
+
+    #[inline]
+    pub fn body(&self) -> &[u8] {
+        if self.is_response() && self.payload.len() > 2 {
+            &self.payload[2..]
+        } else {
+            &[]
+        }
+    }
+
     /// 严格解码（恰好一帧完整字节）。
     pub fn decode(raw: &[u8], max_payload: u16) -> Result<Self> {
         let fr = decode_frame(raw, max_payload)?;

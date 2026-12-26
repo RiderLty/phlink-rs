@@ -1,0 +1,15 @@
+[package]
+name = "phlink-c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Stable C ABI for PHLink v2 client session (opaque handle, caller-driven poll)"
+
+[lib]
+name = "phlink_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+phlink-proto = { path = "../phlink-proto" }
+phlink-session = { path = "../phlink-session" }
