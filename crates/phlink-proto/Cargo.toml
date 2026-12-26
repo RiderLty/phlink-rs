@@ -1,0 +1,12 @@
+[package]
+name = "phlink-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "PHLink v2 platform-independent binary protocol core (no_std + alloc)"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

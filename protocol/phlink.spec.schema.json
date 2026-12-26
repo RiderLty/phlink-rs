@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pico-hid-mapper.local/protocol/phlink.spec.schema.json",
+  "title": "PHLink v2 protocol contract",
+  "description": "protocol/phlink.spec.json 的结构校验 schema；语义约束由 tools/phlink/spec_check.py 补充。",
+  "type": "object",
+  "required": [
+    "spec_version", "protocol", "wire_version", "endianness", "frame", "crc",
+    "statuses", "topics", "features", "messages", "session", "transports",
+    "io", "api_bridge", "conformance"
+  ],
+  "$defs": {
+    "field": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64",
+            "bytes", "utf8", "str8", "tlv_bytes", "bitmap", "bitmask", "array"
+          ]
+        },
+        "size_bytes": { "type": "integer", "minimum": 0 },
+        "fixed_bytes": { "type": "integer", "minimum": 0 },
+        "min": { "type": "integer" },
+        "max": { "type": "integer" },
+        "min_bytes": { "type": "integer", "minimum": 0 },
+        "max_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "const": {},
+        "enum": { "type": "array" },
+        "bits": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 7 }
+        },
+        "reserved_mask": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "count_from": { "type": "string" },
+        "item_fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "item_bytes": { "type": "integer", "minimum": 0 },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "fixed_bytes": { "type": "integer", "minimum": 0 },
+        "min_bytes": { "type": "integer", "minimum": 0 },
+        "max_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } }
+      },
+      "additionalProperties": true
+    },
+    "request_form": {
+      "type": "object",
+      "required": ["ack", "payload"],
+      "properties": {
+        "ack": { "type": "string", "enum": ["required", "optional", "none", "forbidden"] },
+        "payload": { "$ref": "#/$defs/payload" },
+        "allowed_statuses": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "response_form": {
+      "type": "object",
+      "required": ["status_prefix", "body"],
+      "properties": {
+        "status_prefix": { "type": "boolean", "const": true },
+        "body": { "$ref": "#/$defs/payload" },
+        "allowed_statuses": { "type": "array", "items": { "type": "string" } },
+        "ok_only_body": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "event_form": {
+      "type": "object",
+      "required": ["payload"],
+      "properties": {
+        "payload": { "$ref": "#/$defs/payload" }
+      },
+      "additionalProperties": true
+    },
+    "message": {
+      "type": "object",
+      "required": ["type", "name", "direction"],
+      "properties": {
+        "type": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "direction": { "type": "string", "enum": ["c2s", "s2c", "both"] },
+        "summary": { "type": "string" },
+        "request": { "$ref": "#/$defs/request_form" },
+        "response": { "$ref": "#/$defs/response_form" },
+        "event": { "$ref": "#/$defs/event_form" }
+      },
+      "additionalProperties": true
+    },
+    "status": {
+      "type": "object",
+      "required": ["value", "name"],
+      "properties": {
+        "value": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "http": { "type": ["integer", "null"], "minimum": 100, "maximum": 599 },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "topic": {
+      "type": "object",
+      "required": ["bit", "name"],
+      "properties": {
+        "bit": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "message_types": { "type": "array", "items": { "type": "integer" } },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "feature": {
+      "type": "object",
+      "required": ["bit", "name"],
+      "properties": {
+        "bit": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "description": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "spec_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "protocol": { "type": "string", "const": "phlink" },
+    "wire_version": { "type": "integer", "const": 2 },
+    "status": { "type": "string" },
+    "description": { "type": "string" },
+    "endianness": { "type": "string", "const": "little" },
+    "constants": { "type": "object" },
+    "crc": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["width", "poly", "init", "refin", "refout", "xorout", "check"],
+        "properties": {
+          "width": { "type": "integer", "minimum": 1, "maximum": 64 },
+          "poly": { "type": "integer" },
+          "init": { "type": "integer" },
+          "refin": { "type": "boolean" },
+          "refout": { "type": "boolean" },
+          "xorout": { "type": "integer" },
+          "check": {
+            "type": "object",
+            "required": ["input_ascii", "value"],
+            "properties": {
+              "input_ascii": { "type": "string" },
+              "value": { "type": "integer" }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["magic", "version", "header_len", "crc_len", "overhead", "fields", "flags"],
+      "properties": {
+        "magic": { "type": "string", "const": "PHLK" },
+        "magic_hex": { "type": "string", "const": "50484c4b" },
+        "version": { "type": "integer", "const": 2 },
+        "header_len": { "type": "integer", "const": 12 },
+        "crc_len": { "type": "integer", "const": 2 },
+        "overhead": { "type": "integer", "const": 14 },
+        "flags": {
+          "type": "object",
+          "required": ["rsp", "ack_req", "reserved_mask"],
+          "properties": {
+            "rsp": { "type": "integer" },
+            "ack_req": { "type": "integer" },
+            "reserved_mask": { "type": "integer" }
+          }
+        },
+        "fields": { "type": "array", "minItems": 1, "items": { "type": "object" } },
+        "validation": { "type": "object" },
+        "stream_parsing": { "type": "object" },
+        "datagram_parsing": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "statuses": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/status" } },
+    "topics": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/topic" } },
+    "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/feature" } },
+    "messages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/message" } },
+    "session": { "type": "object" },
+    "transports": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "session_ids", "stream", "max_payload"],
+        "properties": {
+          "name": { "type": "string" },
+          "session_ids": { "type": "array", "minItems": 1, "items": { "type": "integer" } },
+          "stream": { "type": "boolean" },
+          "max_payload": { "type": "integer", "minimum": 128 },
+          "topics_supported": { "type": "array", "items": { "type": "string" } },
+          "features": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": true
+      }
+    },
+    "io": {
+      "type": "object",
+      "required": ["version", "web_family", "default_chunk", "large_chunk", "ops", "headers", "rules"],
+      "properties": {
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["op", "name", "read", "write"],
+            "properties": {
+              "op": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "name": { "type": "string" },
+              "read": { "type": "boolean" },
+              "write": { "type": "boolean" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "headers": { "type": "object" },
+        "rules": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "api_bridge": {
+      "type": "object",
+      "required": ["manifest", "stream_ops"],
+      "properties": {
+        "manifest": { "type": "string" },
+        "stream_ops": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "conformance": {
+      "type": "object",
+      "required": ["frame_vectors"],
+      "properties": {
+        "frame_vectors": { "type": "string" },
+        "reference_impl": { "type": "string" },
+        "vector_copies": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}
